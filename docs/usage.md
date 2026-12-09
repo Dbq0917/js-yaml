@@ -53,6 +53,15 @@ concurrency: 4
 Unlike `load()`, `loadAll()` accepts empty and multi-document streams. It
 returns an array; an empty stream produces an empty array.
 
+For large streams, the deprecated iterator form can be used to process each
+document as soon as it is parsed, without waiting for the rest of the stream:
+
+```javascript
+loadAll(source, document => {
+  // Runs after the current document is parsed, before later ones are read.
+})
+```
+
 ### Schema customization
 
 The most frequent cases are:

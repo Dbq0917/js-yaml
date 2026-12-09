@@ -1,12 +1,13 @@
 import { YAMLException } from './common/exception.ts'
 import { pick } from './common/object.ts'
 import {
-  constructFromEvents,
+  createDocumentConstructor,
   DEFAULT_CONSTRUCTOR_OPTIONS,
+  type DocumentConsumer,
   type ConstructorOptions
 } from './parser/constructor.ts'
 import {
-  parseEvents,
+  parseEventsByDocument,
   DEFAULT_PARSER_OPTIONS,
   type ParserOptions
 } from './parser/parser.ts'
@@ -23,7 +24,11 @@ const DEFAULT_LOAD_OPTIONS: Required<LoadOptions> = {
   ...DEFAULT_CONSTRUCTOR_OPTIONS
 }
 
-function loadDocuments (input: string, options: LoadOptions = {}) {
+function loadDocuments (
+  input: string,
+  options: LoadOptions = {},
+  onDocument: DocumentConsumer | null = null
+) {
   const opts = { ...DEFAULT_LOAD_OPTIONS, ...options }
   const source = String(input)
 
@@ -32,8 +37,18 @@ function loadDocuments (input: string, options: LoadOptions = {}) {
   const CONSTRUCTOR_OPT_KEYS = Object.keys(DEFAULT_CONSTRUCTOR_OPTIONS) as
     (keyof typeof DEFAULT_CONSTRUCTOR_OPTIONS)[]
 
-  const events = parseEvents(source, pick(opts, PARSER_OPT_KEYS))
-  return constructFromEvents(events, { ...pick(opts, CONSTRUCTOR_OPT_KEYS), source })
+  const constructor = createDocumentConstructor(
+    { ...pick(opts, CONSTRUCTOR_OPT_KEYS), source },
+    onDocument
+  )
+
+  parseEventsByDocument(
+    source,
+    pick(opts, PARSER_OPT_KEYS),
+    events => constructor.push(events)
+  )
+
+  return constructor.documents
 }
 
 /**
@@ -45,12 +60,14 @@ function loadDocuments (input: string, options: LoadOptions = {}) {
 function loadAll (input: string, options?: LoadOptions): unknown[]
 
 /**
- * @deprecated Iterator is not supported.
+ * @deprecated Kept for compatibility. The iterator receives documents as they
+ * are parsed.
  */
 function loadAll (input: string, iterator: null, options?: LoadOptions): unknown[]
 
 /**
- * @deprecated Iterator is not supported.
+ * @deprecated Kept for compatibility. The iterator receives documents as they
+ * are parsed.
  */
 function loadAll (input: string, iterator: LoadAllIterator, options?: LoadOptions): void
 function loadAll (
@@ -66,10 +83,9 @@ function loadAll (
     options = iteratorOrOptions
   }
 
-  const documents = loadDocuments(input, options)
+  if (iterator === null) return loadDocuments(input, options)
 
-  if (iterator === null) return documents
-  for (const document of documents) iterator(document)
+  loadDocuments(input, options, iterator)
 }
 
 /**

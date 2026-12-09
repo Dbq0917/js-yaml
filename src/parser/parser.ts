@@ -1374,7 +1374,7 @@ function readDirective (state: ParserState) {
 
 function readDocument (state: ParserState) {
   state.directives = []
-  state.tagHandlers = Object.create(null)
+  for (const handle in state.tagHandlers) delete state.tagHandlers[handle]
   let hasDirectives = false
 
   skipSeparationSpace(state, true)
@@ -1451,7 +1451,13 @@ function readDocument (state: ParserState) {
  *
  * @category Events
  */
-function parseEvents (input: string, options: ParserOptions): Event[] {
+type DocumentEventSink = (events: Event[]) => void
+
+function parseEventsInternal (
+  input: string,
+  options: ParserOptions,
+  onDocumentEvents: DocumentEventSink | null
+): Event[] {
   const length = input.length
   const state: ParserState = {
     ...DEFAULT_PARSER_OPTIONS,
@@ -1484,13 +1490,36 @@ function parseEvents (input: string, options: ParserOptions): Event[] {
       /* c8 ignore next */
       throwError(state, 'can not read a document')
     }
+
+    if (onDocumentEvents !== null && state.events.length > 0) {
+      onDocumentEvents(state.events)
+      state.events.length = 0
+    }
   }
 
   return state.events
 }
 
+function parseEvents (input: string, options: ParserOptions): Event[] {
+  return parseEventsInternal(input, options, null)
+}
+
+/**
+ * Parses a whole stream, but hands each completed document's events to
+ * `onDocumentEvents` before parsing the next document.
+ */
+function parseEventsByDocument (
+  input: string,
+  options: ParserOptions,
+  onDocumentEvents: DocumentEventSink
+) {
+  parseEventsInternal(input, options, onDocumentEvents)
+}
+
 export {
   parseEvents,
+  parseEventsByDocument,
   DEFAULT_PARSER_OPTIONS,
-  type ParserOptions
+  type ParserOptions,
+  type DocumentEventSink
 }

@@ -118,9 +118,7 @@ const DEFAULT_CONSTRUCTOR_OPTIONS: Required<Omit<ConstructorOptions, 'source'>> 
 }
 
 interface ConstructorState extends Required<ConstructorOptions> {
-  events: Event[]
   documents: unknown[]
-  eventIndex: number
   position: number
   frames: Frame[]
   anchors: Map<string, Anchor>
@@ -130,6 +128,13 @@ interface ConstructorState extends Required<ConstructorOptions> {
   tagHandlers: TagHandlers
   totalMergeKeys: number
   aliasCount: number
+}
+
+type DocumentConsumer = (document: unknown) => void
+
+interface DocumentConstructor {
+  push: (events: Event[]) => void
+  readonly documents: unknown[]
 }
 
 function eventPosition (event: Event) {
@@ -362,13 +367,11 @@ function storeAnchor (
  *
  * @category Events
  */
-function constructFromEvents (events: Event[], options: ConstructorOptions): unknown[] {
-  const state: ConstructorState = {
+function createConstructorState (options: ConstructorOptions): ConstructorState {
+  return {
     ...DEFAULT_CONSTRUCTOR_OPTIONS,
     ...options,
-    events,
     documents: [],
-    eventIndex: 0,
     position: 0,
     frames: [],
     anchors: new Map(),
@@ -377,17 +380,22 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
     totalMergeKeys: 0,
     aliasCount: 0
   }
+}
 
-  while (state.eventIndex < state.events.length) {
-    const event = state.events[state.eventIndex++]
+function processEvents (
+  state: ConstructorState,
+  events: Event[],
+  onDocument: DocumentConsumer | null
+) {
+  for (const event of events) {
     state.position = eventPosition(event)
 
     switch (event.type) {
       case EVENT_ID.DOCUMENT:
-        state.anchors = new Map()
-        state.nodeTags = new Map()
+        state.anchors.clear()
+        state.nodeTags.clear()
         state.aliasCount = 0
-        state.tagHandlers = Object.create(null)
+        for (const handle in state.tagHandlers) delete state.tagHandlers[handle]
         for (const directive of event.directives) {
           if (directive.kind === 'tag') state.tagHandlers[directive.handle] = directive.prefix
         }
@@ -464,6 +472,7 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
 
         if (frame.kind === 'document') {
           state.documents.push(frame.value)
+          if (onDocument !== null) onDocument(frame.value)
         } else {
           const value = frame.tag.carrierIsResult
             ? frame.value
@@ -478,12 +487,42 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
       }
     }
   }
+}
+
+function constructFromEvents (events: Event[], options: ConstructorOptions): unknown[] {
+  const state = createConstructorState(options)
+
+  processEvents(state, events, null)
 
   return state.documents
 }
 
+/**
+ * Creates a constructor that consumes parser events document by document.
+ * `onDocument` runs as soon as a document is complete, before the next one is
+ * parsed.
+ */
+function createDocumentConstructor (
+  options: ConstructorOptions,
+  onDocument: DocumentConsumer | null = null
+): DocumentConstructor {
+  const state = createConstructorState(options)
+
+  return {
+    push (events: Event[]) {
+      processEvents(state, events, onDocument)
+    },
+    get documents () {
+      return state.documents
+    }
+  }
+}
+
 export {
   constructFromEvents,
+  createDocumentConstructor,
   DEFAULT_CONSTRUCTOR_OPTIONS,
-  type ConstructorOptions
+  type ConstructorOptions,
+  type DocumentConsumer,
+  type DocumentConstructor
 }
