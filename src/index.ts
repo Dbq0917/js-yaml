@@ -50,6 +50,16 @@ export { setTag } from './tag/mapping/set.ts'
 export { load, loadAll, type LoadOptions } from './load.ts'
 export { dump, type DumpOptions } from './dump.ts'
 export { YAMLException } from './common/exception.ts'
+export { loadAst, loadAllAst, type LoadAstOptions } from './load_ast.ts'
+export {
+  mergeYaml,
+  mergeYamlWithReport,
+  mergeDocuments,
+  type MergeOptions,
+  type MergeConflict,
+  type MergeConflictAction,
+  type MergeResult
+} from './merge.ts'
 
 export {
   EVENT_ID,
@@ -82,6 +92,7 @@ export {
   constructFromEvents,
   type ConstructorOptions
 } from './parser/constructor.ts'
+export { type DuplicateKeyInfo } from './parser/constructor.ts'
 
 export { eventsToAst, type FromEventsOptions } from './ast/from_events.ts'
 export { jsToAst, type FromJsOptions } from './ast/from_js.ts'

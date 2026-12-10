@@ -48,31 +48,6 @@ interface VisitContext {
 /** @category AST */
 type Visitor = (node: Node, ctx: VisitContext) => VisitControl
 
-// Returns `true` once `VISIT_BREAK` was seen, so callers can unwind the walk.
-function visitNode (node: Node, visitor: Visitor, ctx: VisitContext): boolean {
-  const control = visitor(node, ctx)
-  if (control === VISIT_BREAK) return true
-  if (control === VISIT_SKIP) return false
-
-  const depth = ctx.depth + 1
-
-  switch (node.kind) {
-    case 'sequence':
-      for (const item of node.items) {
-        if (visitNode(item, visitor, { depth, parent: node, isKey: false })) return true
-      }
-      break
-    case 'mapping':
-      for (const { key, value } of node.items) {
-        if (visitNode(key, visitor, { depth, parent: node, isKey: true })) return true
-        if (visitNode(value, visitor, { depth, parent: node, isKey: false })) return true
-      }
-      break
-  }
-
-  return false
-}
-
 /**
  * Walk every node in the documents, calling {@link Visitor} once per
  * node (pre-order).
@@ -80,8 +55,33 @@ function visitNode (node: Node, visitor: Visitor, ctx: VisitContext): boolean {
  * @category AST
  */
 function visit (documents: Document[], visitor: Visitor): void {
-  for (const doc of documents) {
-    if (doc.contents && visitNode(doc.contents, visitor, { depth: 0, parent: null, isKey: false })) return
+  // Explicit stack: deeply nested documents must not exhaust the call stack.
+  const stack: Array<{ node: Node, ctx: VisitContext }> = []
+
+  for (let index = documents.length - 1; index >= 0; index--) {
+    const contents = documents[index].contents
+    if (contents) stack.push({ node: contents, ctx: { depth: 0, parent: null, isKey: false } })
+  }
+
+  while (stack.length !== 0) {
+    const { node, ctx } = stack.pop()!
+    const control = visitor(node, ctx)
+    if (control === VISIT_BREAK) return
+    if (control === VISIT_SKIP) continue
+
+    const depth = ctx.depth + 1
+
+    if (node.kind === 'sequence') {
+      for (let index = node.items.length - 1; index >= 0; index--) {
+        stack.push({ node: node.items[index], ctx: { depth, parent: node, isKey: false } })
+      }
+    } else if (node.kind === 'mapping') {
+      for (let index = node.items.length - 1; index >= 0; index--) {
+        const { key, value } = node.items[index]
+        stack.push({ node: value, ctx: { depth, parent: node, isKey: false } })
+        stack.push({ node: key, ctx: { depth, parent: node, isKey: true } })
+      }
+    }
   }
 }
 

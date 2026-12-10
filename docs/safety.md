@@ -17,6 +17,11 @@ Limit the input size to the smallest acceptable value.
 `load()` throws on malformed input. Always wrap it in `try/catch` and treat any
 error as a rejected document.
 
+`maxDepth` (default `1000`) bounds collection nesting before the host call
+stack is exhausted. Lower it when input is expected to be shallow. Setting it
+to `-1` removes the library-level guard and should only be used when the input
+is trusted and the host stack is sized accordingly.
+
 ### 3. Traverse with a node limit before materializing
 
 Aliases let a tiny document expand into a huge object graph (the "billion

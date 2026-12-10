@@ -63,6 +63,14 @@ interface ValueAndTag {
   tag: AnyTag
 }
 
+/** Information passed to {@link ConstructorOptions.onDuplicateKey}. @category Events */
+interface DuplicateKeyInfo {
+  key: unknown
+  firstValue: unknown
+  nextValue: unknown
+  position: number
+}
+
 interface Anchor {
   value: unknown
   tag: AnyTag
@@ -91,6 +99,26 @@ interface ConstructorOptions {
   json?: boolean
 
   /**
+   * How duplicate mapping keys are handled when `json` is not enabled.
+   *
+   * - `'error'` throws (the default)
+   * - `'first'` keeps the first value
+   * - `'last'` keeps the last value
+   *
+   * When `json` is `true`, the default becomes `'last'`, matching
+   * `JSON.parse`.
+   *
+   * @defaultValue `'error'`
+   */
+  duplicateKeys?: 'error' | 'first' | 'last'
+
+  /**
+   * Called for every duplicate mapping key before the selected policy is
+   * applied. This makes last/first-wins handling observable instead of silent.
+   */
+  onDuplicateKey?: (info: DuplicateKeyInfo) => void
+
+  /**
    * Maximum total number of keys processed by merge (`<<`) across one load
    * call. Each member of a merge sequence also counts as one key. Set to `-1`
    * to disable the limit.
@@ -106,6 +134,15 @@ interface ConstructorOptions {
    * @defaultValue `-1`
    */
   maxAliases?: number
+
+  /**
+   * Release each event as it is consumed instead of retaining the whole event
+   * stream. The array is emptied as construction progresses and must not be
+   * reused afterwards.
+   *
+   * @defaultValue `false`
+   */
+  consumeEvents?: boolean
 }
 
 // `source` is input data, not config — so it has no default here.
@@ -113,8 +150,11 @@ const DEFAULT_CONSTRUCTOR_OPTIONS: Required<Omit<ConstructorOptions, 'source'>> 
   filename: '',
   schema: CORE_SCHEMA,
   json: false,
+  duplicateKeys: 'error',
+  onDuplicateKey: () => {},
   maxTotalMergeKeys: 10000,
-  maxAliases: -1
+  maxAliases: -1,
+  consumeEvents: false
 }
 
 interface ConstructorState extends Required<ConstructorOptions> {
@@ -302,8 +342,20 @@ function addMappingValue (state: ConstructorState, frame: MappingFrame, key: unk
     return
   }
 
-  if (!state.json && frame.tag.has(frame.value, key) && !frame.overridable?.has(key)) {
-    throwError(state, 'duplicated mapping key')
+  if (frame.tag.has(frame.value, key) && !frame.overridable?.has(key)) {
+    const policy = state.json && state.duplicateKeys === 'error'
+      ? 'last'
+      : state.duplicateKeys
+
+    state.onDuplicateKey({
+      key,
+      firstValue: frame.tag.get(frame.value, key),
+      nextValue: value,
+      position: state.position
+    })
+
+    if (policy === 'error') throwError(state, 'duplicated mapping key')
+    if (policy === 'first') return
   }
 
   const err = frame.tag.addPair(frame.value, key, value)
@@ -379,7 +431,8 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
   }
 
   while (state.eventIndex < state.events.length) {
-    const event = state.events[state.eventIndex++]
+    const eventIndex = state.eventIndex++
+    const event = state.events[eventIndex]!
     state.position = eventPosition(event)
 
     switch (event.type) {
@@ -477,6 +530,10 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
         break
       }
     }
+
+    if (state.consumeEvents) {
+      (state.events as Array<Event | undefined>)[eventIndex] = undefined
+    }
   }
 
   return state.documents
@@ -485,5 +542,6 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
 export {
   constructFromEvents,
   DEFAULT_CONSTRUCTOR_OPTIONS,
-  type ConstructorOptions
+  type ConstructorOptions,
+  type DuplicateKeyInfo
 }

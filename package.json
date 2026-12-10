@@ -63,6 +63,7 @@
     "demo": "npm run lint && node support/build_demo.mjs && npm run doc",
     "doc": "typedoc",
     "demo:publish": "npm run demo && gh-pages -d demo -f",
+    "benchmark:merge": "npm run build && node benchmark/merge.mjs",
     "benchmark:deps": "npm install --prefix benchmark/extra/",
     "prepack": "npm test && npm run build && npm run demo",
     "postpublish": "npm run demo:publish"

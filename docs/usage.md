@@ -155,6 +155,56 @@ archived: FALSE
 parent:
 ```
 
+## Lossless loading and merging
+
+`load()` returns JavaScript values, so numeric spellings such as `0755`,
+`1.10`, and `0x1F` are normalized once they become numbers. When the original
+spelling matters, load the AST instead:
+
+```javascript
+import { loadAst, present, YAML11_SCHEMA } from 'js-yaml'
+
+const source = `
+permissions: 0755
+timeout: 1.10
+mask: 0x1F
+enabled: yes
+`
+
+const documents = loadAst(source, { schema: YAML11_SCHEMA })
+
+// Writes the same scalar spellings back out.
+console.log(present(documents, { schema: YAML11_SCHEMA }))
+```
+
+The AST also keeps duplicate mapping pairs. `mergeYaml()` uses that property to
+combine configuration files without silently picking one of two conflicting
+values:
+
+```javascript
+import { mergeYaml } from 'js-yaml'
+
+const merged = mergeYaml([
+  'service:\n  retries: 2\n',
+  'service:\n  retries: 5\n'
+])
+
+console.log(merged)
+// service:
+//   retries: 2
+//   retries: 5
+```
+
+Use `mergeYamlWithReport()` when the conflict list is needed. Set
+`onConflict: 'last'`, `'first'`, or `'error'` to change the default
+`'preserve'` behavior.
+
+`present()` and `dump()` switch collections deeper than `maxBlockDepth` to flow
+style. This bounds output size and avoids presenter recursion on very deep
+documents; the default is `128`. `load()` accepts nesting up to `maxDepth`
+(default `1000`); set `maxDepth: -1` to disable the limit explicitly when the
+host stack is known to be sufficient.
+
 ## CLI
 
 The CLI is intentionally minimal, with no plans to extend its feature set.

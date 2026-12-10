@@ -112,6 +112,15 @@ interface PresenterOptions {
   scalarStyleRules?: readonly ScalarStyleRule[]
 
   /**
+   * Hard upper bound for block collection nesting. Deeper collections switch
+   * to flow style, which keeps indentation from growing without bound and
+   * avoids deep recursion in the presenter. Set to `-1` to disable the bound.
+   *
+   * @defaultValue `128`
+   */
+  maxBlockDepth?: number
+
+  /**
    * Prints an explicit tag before an anchor: `&ref_0 !!set` becomes
    * `!!set &ref_0`.
    *
@@ -133,6 +142,7 @@ const DEFAULT_PRESENTER_OPTIONS: Required<Omit<PresenterOptions, 'schema'>> = {
   forceQuotes: false,
   scalarStyleRules: Object.keys(DEFAULT_SCALAR_STYLE_RULES)
     .map(name => Reflect.get(DEFAULT_SCALAR_STYLE_RULES, name)),
+  maxBlockDepth: 128,
   tagBeforeAnchor: false
 }
 
@@ -194,17 +204,120 @@ function scalarLayout (state: PresenterState, node: ScalarNode, parent: Readonly
   }
 }
 
-function writeFlowSequence (state: PresenterState, level: number, node: SequenceNode) {
-  let result = ''
+interface FlowNodeTask {
+  kind: 'node'
+  node: Node
+  parent: Readonly<Node> | null
+  isKey: boolean
+  finish?: () => void
+}
 
-  for (let index = 0, length = node.items.length; index < length; index += 1) {
-    const item = writeNode(state, level, node.items[index], node, {}).text
-    if (index > 0) result += `,${!state.flowSkipCommaSpace ? ' ' : ''}`
-    result += item
+interface FlowTextTask {
+  kind: 'text'
+  text: string
+  finish?: () => void
+}
+
+type FlowTask = FlowNodeTask | FlowTextTask
+
+// Flow collections are rendered with an explicit stack. Deep flow trees are
+// common when `maxBlockDepth` forces a deep suffix into flow style, so this
+// path must not recurse per nesting level.
+function writeFlowNode (
+  state: PresenterState,
+  level: number,
+  root: SequenceNode | MappingNode,
+  parent: Readonly<Node> | null
+) {
+  const chunks: string[] = []
+  const stack: FlowTask[] = [{ kind: 'node', node: root, parent, isKey: false }]
+
+  while (stack.length !== 0) {
+    const task = stack.pop()!
+
+    if (task.kind === 'text') {
+      chunks.push(task.text)
+      task.finish?.()
+      continue
+    }
+
+    const { node } = task
+
+    if (node.kind === 'alias') {
+      state.openEnded = false
+      chunks.push(`*${node.anchor}`)
+      task.finish?.()
+      continue
+    }
+
+    if (node.kind === 'scalar') {
+      chunks.push(writeScalarNode(state, node, task.parent, level, task.isKey, true).text)
+      task.finish?.()
+      continue
+    }
+
+    const isMapping = node.kind === 'mapping'
+    const open = isMapping ? '{' : '['
+    const close = isMapping ? '}' : ']'
+    const nonEmpty = node.items.length !== 0
+
+    if (!nonEmpty) {
+      state.openEnded = false
+      chunks.push(decorateNode(state, node, open + close, node.tagged))
+      task.finish?.()
+      continue
+    }
+
+    const pad = state.flowBracketPadding ? ' ' : ''
+    chunks.push(decorateNode(state, node, `${open}${pad}`, node.tagged))
+    stack.push({ kind: 'text', text: `${pad}${close}`, finish: task.finish })
+
+    if (isMapping) {
+      for (let index = node.items.length - 1; index >= 0; index -= 1) {
+        const { key, value } = node.items[index]
+
+        let valueEmpty = false
+        if (value.kind === 'scalar') {
+          const rendered = writeScalarNode(state, value, node, level, false, true)
+          stack.push({ kind: 'text', text: rendered.text })
+          valueEmpty = rendered.text === ''
+        } else {
+          stack.push({ kind: 'node', node: value, parent: node, isKey: false })
+        }
+
+        // The colon separator depends on the rendered value; schedule it before
+        // the value so it lands between key and value in the output.
+        stack.push({
+          kind: 'text',
+          text: `:${state.flowSkipColonSpace || valueEmpty ? '' : ' '}`
+        })
+
+        if (key.kind === 'alias') {
+          stack.push({ kind: 'text', text: `*${key.anchor} ` })
+        } else if (key.kind === 'scalar') {
+          const rendered = writeScalarNode(state, key, node, level, true, true)
+          const keyColonSep = rendered.noBody && (key.tagged || key.anchor !== undefined) ? ' ' : ''
+          stack.push({ kind: 'text', text: rendered.text + keyColonSep })
+        } else {
+          stack.push({ kind: 'node', node: key, parent: node, isKey: true })
+        }
+
+        if (index > 0) {
+          stack.push({ kind: 'text', text: state.flowSkipCommaSpace ? ',' : ', ' })
+        }
+      }
+    } else {
+      for (let index = node.items.length - 1; index >= 0; index -= 1) {
+        stack.push({ kind: 'node', node: node.items[index], parent: node, isKey: false })
+        if (index > 0) {
+          stack.push({ kind: 'text', text: state.flowSkipCommaSpace ? ',' : ', ' })
+        }
+      }
+    }
   }
 
-  const pad = state.flowBracketPadding && node.items.length > 0 ? ' ' : ''
-  return `[${pad}${result}${pad}]`
+  state.openEnded = false
+  return chunks.join('')
 }
 
 function writeBlockSequence (state: PresenterState, level: number, node: SequenceNode, compact: boolean) {
@@ -232,32 +345,7 @@ function writeBlockSequence (state: PresenterState, level: number, node: Sequenc
 }
 
 function writeFlowMapping (state: PresenterState, level: number, node: MappingNode) {
-  let result = ''
-
-  for (const { key, value } of node.items) {
-    let pairBuffer = ''
-    if (result !== '') pairBuffer += `,${!state.flowSkipCommaSpace ? ' ' : ''}`
-
-    const keyRender = writeNode(state, level, key, node, { iskey: true })
-    const keyText = keyRender.text
-
-    const valueText = writeNode(state, level, value, node, {}).text
-    // No separating space when the value renders empty (e.g. null → '').
-    const sep = state.flowSkipColonSpace || valueText === '' ? '' : ' '
-
-    // An alias or a property-only scalar must be separated from `:` because the
-    // colon can otherwise be consumed as part of the alias/anchor/tag name.
-    const keyIsBareProps = key.kind === 'scalar' && keyRender.noBody &&
-      (key.tagged || key.anchor !== undefined)
-    const keyColonSep = key.kind === 'alias' || keyIsBareProps ? ' ' : ''
-
-    pairBuffer += `${keyText}${keyColonSep}:${sep}${valueText}`
-
-    result += pairBuffer
-  }
-
-  const pad = state.flowBracketPadding && result !== '' ? ' ' : ''
-  return `{${pad}${result}${pad}}`
+  return writeFlowNode(state, level, node, null)
 }
 
 function writeBlockMapping (state: PresenterState, level: number, node: MappingNode, compact: boolean) {
@@ -369,6 +457,64 @@ function cannotBeCompact (state: PresenterState, node: Node, level: number) {
   return node.tagged || node.anchor !== undefined || (state.indent < 2 && level > 0)
 }
 
+function decorateNode (
+  state: PresenterState,
+  node: ScalarNode | SequenceNode | MappingNode,
+  body: string,
+  shouldPrintTag: boolean
+) {
+  const hasAnchor = node.anchor !== undefined
+
+  if (!shouldPrintTag && !hasAnchor) return body
+
+  const props: string[] = []
+  const tag = shouldPrintTag ? nodeTagShort(node) : null
+  const anchor = hasAnchor ? `&${node.anchor}` : null
+
+  if (state.tagBeforeAnchor) {
+    if (tag !== null) props.push(tag)
+    if (anchor !== null) props.push(anchor)
+  } else {
+    if (anchor !== null) props.push(anchor)
+    if (tag !== null) props.push(tag)
+  }
+
+  // No separator when the body is empty (e.g. `&anchor` on a null node) or
+  // already starts on its own line.
+  const sep = body === '' || body.charCodeAt(0) === CHAR_LINE_FEED ? '' : ' '
+  return `${props.join(' ')}${sep}${body}`
+}
+
+function writeScalarNode (
+  state: PresenterState,
+  node: ScalarNode,
+  parent: Readonly<Node> | null,
+  level: number,
+  isKey: boolean,
+  flowOnly: boolean
+): NodeRender {
+  const layout = scalarLayout(state, node, parent, level, isKey, flowOnly)
+
+  detectAllowedStyles(layout)
+  for (const rule of state.scalarStyleRules) rule(layout)
+
+  const body = renderScalar(layout)
+  state.openEnded =
+    (layout.style === SCALAR_STYLE.LITERAL_BLOCK || layout.style === SCALAR_STYLE.FOLDED_BLOCK) &&
+    (node.value === '\n' || node.value.endsWith('\n\n'))
+
+  // A flow sequence entry cannot be completely empty. Print the semantic tag
+  // as the node property that explicitly indicates the entry's existence.
+  const shouldPrintTag = node.tagged ||
+    (body === '' && layout.flowOnly && parent?.kind === 'sequence' && node.anchor === undefined) ||
+    (layout.style !== SCALAR_STYLE.PLAIN && node.tag !== state.defaultScalarTagName)
+
+  return {
+    text: decorateNode(state, node, body, shouldPrintTag),
+    noBody: body === ''
+  }
+}
+
 function writeNode (state: PresenterState, level: number, node: Node,
   parent: Readonly<Node> | null, ctx: NodeContext): NodeRender {
   if (node.kind === 'alias') {
@@ -379,15 +525,14 @@ function writeNode (state: PresenterState, level: number, node: Node,
   const { block = false, iskey = false, isblockseq = false } = ctx
   let compact = ctx.compact ?? false
 
-  const hasAnchor = node.anchor !== undefined
-
   if (cannotBeCompact(state, node, level)) {
     compact = false
   }
 
   let body: string
   let shouldPrintTag = node.tagged
-  const useBlockCollection = block &&
+  const withinBlockDepth = state.maxBlockDepth < 0 || level < state.maxBlockDepth
+  const useBlockCollection = block && withinBlockDepth &&
     (node.kind === 'mapping' || node.kind === 'sequence') &&
     node.style === COLLECTION_STYLE.BLOCK && node.items.length !== 0
 
@@ -405,24 +550,10 @@ function writeNode (state: PresenterState, level: number, node: Node,
         body = writeBlockSequence(state, level, node, compact)
       }
     } else {
-      body = writeFlowSequence(state, level, node)
+      body = writeFlowNode(state, level, node, null)
     }
   } else {
-    const layout = scalarLayout(state, node, parent, level, iskey, !block)
-
-    detectAllowedStyles(layout)
-    for (const rule of state.scalarStyleRules) rule(layout)
-
-    body = renderScalar(layout)
-    state.openEnded =
-      (layout.style === SCALAR_STYLE.LITERAL_BLOCK || layout.style === SCALAR_STYLE.FOLDED_BLOCK) &&
-      (node.value === '\n' || node.value.endsWith('\n\n'))
-
-    // A flow sequence entry cannot be completely empty. Print the semantic tag
-    // as the node property that explicitly indicates the entry's existence.
-    shouldPrintTag = node.tagged ||
-      (body === '' && layout.flowOnly && parent?.kind === 'sequence' && !hasAnchor) ||
-      (layout.style !== SCALAR_STYLE.PLAIN && node.tag !== state.defaultScalarTagName)
+    return writeScalarNode(state, node, parent, level, iskey, !block)
   }
 
   // A flow collection ends with its closing indicator, not with its last child.
@@ -437,29 +568,7 @@ function writeNode (state: PresenterState, level: number, node: Node,
     body = `${' '.repeat(state.indent - 2)}${body}`
   }
 
-  const noBody = body === ''
-  let text = body
-
-  if (shouldPrintTag || hasAnchor) {
-    const props: string[] = []
-    const tag = shouldPrintTag ? nodeTagShort(node) : null
-    const anchor = hasAnchor ? `&${node.anchor}` : null
-
-    if (state.tagBeforeAnchor) {
-      if (tag !== null) props.push(tag)
-      if (anchor !== null) props.push(anchor)
-    } else {
-      if (anchor !== null) props.push(anchor)
-      if (tag !== null) props.push(tag)
-    }
-
-    // No separator when the body is empty (e.g. `&anchor` on a null node) or
-    // already starts on its own line.
-    const sep = body === '' || body.charCodeAt(0) === CHAR_LINE_FEED ? '' : ' '
-    text = `${props.join(' ')}${sep}${body}`
-  }
-
-  return { text, noBody }
+  return { text: decorateNode(state, node, body, shouldPrintTag), noBody: body === '' }
 }
 
 // A bare (untagged, unanchored) non-empty block collection: writeNode renders it

@@ -90,20 +90,42 @@ function matchTag (state: FromJsState, object: unknown): { tag: TagDefinition, t
 // Build a node for `object`, or INVALID when no tag matches. `undefined` never
 // throws (caller decides: null in a sequence, skip in a mapping, '' at root);
 // any other unrepresentable value throws unless `skipInvalid`.
-function build (state: FromJsState, object: unknown): Node | typeof INVALID {
+interface SequenceFrame {
+  kind: 'sequence'
+  node: SequenceNode
+  container: any
+  index: number
+}
+
+interface MappingFrame {
+  kind: 'mapping'
+  node: MappingNode
+  entries: Iterator<[unknown, unknown]>
+  key: Node | null
+  currentValue: unknown
+  done: boolean
+}
+
+type BuildFrame = SequenceFrame | MappingFrame
+
+interface BuiltNode {
+  node: Node | typeof INVALID
+  frame: BuildFrame | null
+}
+
+function buildNode (state: FromJsState, object: unknown): BuiltNode {
   if (!state.noRefs && object !== null && typeof object === 'object') {
     const existing = state.refs.get(object)
     if (existing) {
       if (existing.anchor === undefined) existing.anchor = `ref_${state.refCounter++}`
-      return { kind: 'alias', anchor: existing.anchor }
+      return { node: { kind: 'alias', anchor: existing.anchor }, frame: null }
     }
   }
 
   const matched = matchTag(state, object)
 
   if (!matched) {
-    if (object === undefined) return INVALID
-    if (state.skipInvalid) return INVALID
+    if (object === undefined || state.skipInvalid) return { node: INVALID, frame: null }
     throw new YAMLException(`unacceptable kind of an object to dump ${Object.prototype.toString.call(object)}`)
   }
 
@@ -118,7 +140,7 @@ function build (state: FromJsState, object: unknown): Node | typeof INVALID {
       style: SCALAR_STYLE.PLAIN,
       value: tag.represent(object)
     }
-    return node
+    return { node, frame: null }
   }
 
   if (tag.nodeKind === 'sequence') {
@@ -132,14 +154,10 @@ function build (state: FromJsState, object: unknown): Node | typeof INVALID {
     }
     if (!state.noRefs) state.refs.set(object, node)
 
-    for (let index = 0, length = container.length; index < length; index += 1) {
-      let item = build(state, container[index])
-      // An invalid element becomes null; a still-invalid null then skips/throws.
-      if (item === INVALID && container[index] === undefined) item = build(state, null)
-      if (item === INVALID) continue
-      node.items.push(item)
+    return {
+      node,
+      frame: { kind: 'sequence', node, container, index: 0 }
     }
-    return node
   }
 
   // mapping — the canonical form is always a `Map`.
@@ -153,14 +171,80 @@ function build (state: FromJsState, object: unknown): Node | typeof INVALID {
   }
   if (!state.noRefs) state.refs.set(object, node)
 
-  for (const [objectKey, objectValue] of map) {
-    const key = build(state, objectKey)
-    if (key === INVALID) continue // invalid key skips the pair
-    const value = build(state, objectValue)
-    if (value === INVALID) continue // invalid value skips the pair
-    node.items.push({ key, value })
+  return {
+    node,
+    frame: {
+      kind: 'mapping',
+      node,
+      entries: (map as Iterable<[unknown, unknown]>)[Symbol.iterator](),
+      key: null,
+      currentValue: undefined,
+      done: false
+    }
   }
-  return node
+}
+
+// The graph walk is iterative so deeply nested or cyclic values cannot exhaust
+// the JavaScript call stack. Children are attached as soon as they are created;
+// container frames only fill in their contents later.
+function build (state: FromJsState, object: unknown): Node | typeof INVALID {
+  const root = buildNode(state, object)
+  if (root.frame === null) return root.node
+
+  const stack: BuildFrame[] = [root.frame]
+
+  while (stack.length !== 0) {
+    const frame = stack[stack.length - 1]
+
+    if (frame.kind === 'sequence') {
+      if (frame.index >= frame.container.length) {
+        stack.pop()
+        continue
+      }
+
+      const index = frame.index++
+      const value = frame.container[index]
+      let built = buildNode(state, value)
+
+      // An invalid element becomes null; a still-invalid null then skips/throws.
+      if (built.node === INVALID && value === undefined) built = buildNode(state, null)
+      if (built.node !== INVALID) frame.node.items.push(built.node)
+      if (built.frame !== null) stack.push(built.frame)
+      continue
+    }
+
+    if (frame.key !== null) {
+      const key = frame.key
+      frame.key = null
+      let built = buildNode(state, frame.currentValue)
+
+      if (built.node !== INVALID) {
+        frame.node.items.push({ key, value: built.node })
+        if (built.frame !== null) stack.push(built.frame)
+      }
+      continue
+    }
+
+    if (frame.done) {
+      stack.pop()
+      continue
+    }
+
+    const next = frame.entries.next()
+    if (next.done) {
+      frame.done = true
+      continue
+    }
+
+    const [objectKey, objectValue] = next.value
+    const key = buildNode(state, objectKey)
+    if (key.node === INVALID) continue // invalid key skips the pair
+    frame.key = key.node as Node
+    frame.currentValue = objectValue
+    if (key.frame !== null) stack.push(key.frame)
+  }
+
+  return root.node
 }
 
 /**

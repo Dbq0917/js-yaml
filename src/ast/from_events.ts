@@ -50,6 +50,14 @@ interface FromEventsOptions {
 
   /** Schema used to resolve implicit scalar tags. */
   schema: Schema
+
+  /**
+   * Release each event after it has been consumed. The event array must not be
+   * reused afterwards.
+   *
+   * @defaultValue `false`
+   */
+  consumeEvents?: boolean
 }
 
 interface FromEventsState {
@@ -148,8 +156,11 @@ function eventsToAst (events: Event[], options: FromEventsOptions): Document[] {
     documents: []
   }
 
+  const consumeEvents = options.consumeEvents ?? false
+
   while (state.eventIndex < events.length) {
-    const event = events[state.eventIndex++]
+    const eventIndex = state.eventIndex++
+    const event = events[eventIndex]!
     state.position = eventPosition(event)
 
     switch (event.type) {
@@ -201,6 +212,10 @@ function eventsToAst (events: Event[], options: FromEventsOptions): Document[] {
         }
         break
       }
+    }
+
+    if (consumeEvents) {
+      (events as Array<Event | undefined>)[eventIndex] = undefined
     }
   }
 

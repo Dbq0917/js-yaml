@@ -33,7 +33,11 @@ function loadDocuments (input: string, options: LoadOptions = {}) {
     (keyof typeof DEFAULT_CONSTRUCTOR_OPTIONS)[]
 
   const events = parseEvents(source, pick(opts, PARSER_OPT_KEYS))
-  return constructFromEvents(events, { ...pick(opts, CONSTRUCTOR_OPT_KEYS), source })
+  return constructFromEvents(events, {
+    ...pick(opts, CONSTRUCTOR_OPT_KEYS),
+    source,
+    consumeEvents: true
+  })
 }
 
 /**

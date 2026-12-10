@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- Added `loadAst()` / `loadAllAst()` for lossless AST loading. Scalar
+  spellings, tags, anchors, styles and duplicate mapping pairs are retained.
+- Added `mergeYaml()` / `mergeYamlWithReport()`. Mapping values are deep-merged
+  and conflicting values are preserved as duplicate pairs by default instead
+  of being dropped silently. With `onConflict: 'first' | 'last'`, repeated keys
+  inside each legacy source are normalized too, so the merged text can still be
+  read back by strict `load()`.
+- Added `duplicateKeys: 'first' | 'last' | 'error'` and `onDuplicateKey` to the
+  loader. Legacy files with repeated keys can be accepted without losing
+  visibility of the conflict.
+- Added a `maxBlockDepth` presenter/dumper option. Collections below the limit
+  switch to flow style, keeping deep output compact and the presenter
+  stack-safe.
+
+### Changed
+- Raised the default `maxDepth` from `100` to `1000`; `maxDepth: -1` now
+  disables the guard. A host stack overflow is reported as a `YAMLException`
+  rather than a raw `RangeError`.
+- AST traversal (`visit`) and JS-to-AST conversion are iterative, so deep
+  documents no longer overflow the JavaScript call stack.
+
+### Fixed
+- Preserve the lexical form of plain scalars through AST load/present and
+  merged output (`0755`, `1.10`, `0x1F`, `yes`).
+- Bound deep block indentation, so 2000-level output stays small instead of
+  growing by `2 * depth` spaces per line.
+
 
 ## [5.6.0] - 2026-12-09
 

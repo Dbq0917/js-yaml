@@ -70,15 +70,18 @@ interface ParserOptions {
 
   /**
    * Maximum nesting depth for collections. Aliases are not taken into account.
+   * Set to `-1` to disable the limit. The default is high enough for deeply
+   * nested generated configuration while still stopping pathological input
+   * before the JavaScript call stack is exhausted.
    *
-   * @defaultValue `100`
+   * @defaultValue `1000`
    */
   maxDepth?: number
 }
 
 const DEFAULT_PARSER_OPTIONS: Required<ParserOptions> = {
   filename: '',
-  maxDepth: 100
+  maxDepth: 1000
 }
 
 interface ParserState extends Required<ParserOptions> {
@@ -93,6 +96,7 @@ interface ParserState extends Required<ParserOptions> {
   directives: DocumentDirective[]
   tagHandlers: TagHandlers
   events: Event[]
+  mayHaveNonPrintable: boolean
 }
 
 function addDocumentEvent (
@@ -417,6 +421,10 @@ function skipUntilLineEnd (state: ParserState) {
 }
 
 function checkPrintable (state: ParserState, start: number, end: number) {
+  // The common case is a document without any non-printable characters. A
+  // single scan lets every scalar skip slicing and matching its own range.
+  if (!state.mayHaveNonPrintable) return
+
   const match = PATTERN_NON_PRINTABLE.exec(state.input.slice(start, end))
 
   if (match !== null) {
@@ -1183,7 +1191,7 @@ function parseNode (
   allowCompact: boolean,
   allowPropertyMapping = true
 ): boolean {
-  if (state.depth >= state.maxDepth) {
+  if (state.maxDepth !== -1 && state.depth >= state.maxDepth) {
     throwError(state, `nesting exceeded maxDepth (${state.maxDepth})`)
   }
 
@@ -1475,7 +1483,8 @@ function parseEvents (input: string, options: ParserOptions): Event[] {
     depth: 0,
     directives: [],
     tagHandlers: Object.create(null),
-    events: []
+    events: [],
+    mayHaveNonPrintable: PATTERN_NON_PRINTABLE.test(input)
   }
 
   const nullpos = input.indexOf('\0')
@@ -1486,7 +1495,17 @@ function parseEvents (input: string, options: ParserOptions): Event[] {
     skipSeparationSpace(state, true)
     if (state.position >= state.length) break
     const documentStart = state.position
-    readDocument(state)
+    try {
+      readDocument(state)
+    } catch (error) {
+      // A very large explicit maxDepth can still reach the host stack limit.
+      // Normalize that into this library's error type instead of leaking a
+      // RangeError to callers.
+      if (error instanceof RangeError) {
+        throwError(state, 'nesting exceeded the available parser stack')
+      }
+      throw error
+    }
     if (state.position === documentStart) {
       // Internal progress guard: if readDocument() ever returns without
       // consuming input, stop here instead of looping forever.
